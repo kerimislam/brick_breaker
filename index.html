@@ -1,0 +1,493 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Brick Breaker - 35 Levels</title>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;background:#0b0d1a;overflow:hidden;font-family:system-ui,Arial,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+body{display:flex;align-items:center;justify-content:center;height:100vh;height:100dvh}
+#wrap{position:relative}
+canvas{display:block;border-radius:12px;box-shadow:0 0 30px rgba(0,0,0,.6);background:#111}
+.ov{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:rgba(5,6,15,.9);color:#fff;border-radius:12px;padding:12px;text-align:center}
+.ov.hide{display:none}
+h1{font-size:clamp(22px,6vw,34px);margin-bottom:6px;background:linear-gradient(90deg,#ff006e,#ffbe0b,#06d6a0,#3a86ff);-webkit-background-clip:text;background-clip:text;color:transparent}
+p{font-size:13px;opacity:.85;margin:4px 0}
+.grid{display:grid;grid-template-columns:repeat(5,1fr);gap:6px;margin:8px 0;max-height:52%;overflow:auto;width:100%;padding:2px}
+.lv{padding:8px 0;border:none;border-radius:8px;font-weight:bold;color:#fff;font-size:14px;cursor:pointer}
+.lv:disabled{opacity:.25;cursor:not-allowed}
+button.big{padding:10px 26px;border:none;border-radius:10px;font-size:16px;font-weight:bold;background:#06d6a0;color:#03281e;cursor:pointer;margin:4px}
+.legend{font-size:11px;display:grid;grid-template-columns:1fr 1fr;gap:4px 10px;text-align:left;margin-top:6px;max-width:320px}
+.legend span.d{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px;vertical-align:middle}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="c"></canvas>
+
+  <div id="menu" class="ov">
+    <h1>BRICK BREAKER</h1>
+    <p>35 levels · Drag to move · Tap to launch</p>
+    <div class="grid" id="grid"></div>
+    <div class="legend" id="legend"></div>
+  </div>
+
+  <div id="pause" class="ov hide">
+    <h1>Paused</h1>
+    <button class="big" id="resume">Resume</button>
+    <button class="big" id="quit">Menu</button>
+  </div>
+
+  <div id="end" class="ov hide">
+    <h1 id="endT"></h1>
+    <p id="endP"></p>
+    <button class="big" id="endB"></button>
+    <button class="big" id="endM">Menu</button>
+  </div>
+</div>
+
+<script>
+// ---------- Setup ----------
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+const W = 400, H = 640, PY = H - 44, PH = 12, MAX_LEVEL = 35;
+cv.width = W; cv.height = H;
+
+function fit(){
+  const s = Math.min(innerWidth / W, innerHeight / H) * 0.98;
+  cv.style.width = (W * s) + 'px';
+  cv.style.height = (H * s) + 'px';
+}
+addEventListener('resize', fit); fit();
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+let maxUnlocked = +(localStorage.getItem('bb_max') || 1);
+let G = null, state = 'menu', last = performance.now();
+const keys = {l:false, r:false};
+
+// ---------- Power-ups (gifts) ----------
+const POW = {
+  BIG:     {c:'#4cc9f0', l:'O',  n:'Big Ball',        w:14},
+  SMALL:   {c:'#90e0ef', l:'o',  n:'Small Ball',      w:8},
+  PUP:     {c:'#06d6a0', l:'P+', n:'Paddle Grow',     w:14},
+  PDOWN:   {c:'#ef476f', l:'P-', n:'Paddle Shrink',   w:8},
+  MULTI:   {c:'#ffd166', l:'x3', n:'Multi-Ball',      w:10},
+  LASER:   {c:'#f72585', l:'L',  n:'Laser Paddle',    w:10},
+  FIRE:    {c:'#ff7b00', l:'F',  n:'Fireball',        w:9},
+  STICKY:  {c:'#b5179e', l:'S',  n:'Sticky Paddle',   w:9},
+  HEART:   {c:'#ff006e', l:'+1', n:'Extra Life',      w:5},
+  SLOW:    {c:'#8ecae6', l:'SL', n:'Slow Ball',       w:9},
+  FAST:    {c:'#e63946', l:'FA', n:'Fast Ball (risk)',w:6},
+  COIN:    {c:'#ffd60a', l:'$2', n:'Double Score',    w:9},
+  SHIELD:  {c:'#80ffdb', l:'SH', n:'Bottom Shield',   w:8}
+};
+const FX_NAMES = {bBig:'Big Ball',bSmall:'Small Ball',pUp:'Paddle+',pDown:'Paddle-',laser:'Laser',fire:'Fireball',sticky:'Sticky',slow:'Slow',fast:'Fast',coin:'x2 Score',shield:'Shield'};
+
+function pickPow(){
+  let tot = 0; for (const k in POW) tot += POW[k].w;
+  let r = Math.random() * tot;
+  for (const k in POW){ r -= POW[k].w; if (r < 0) return k; }
+  return 'BIG';
+}
+
+// ---------- Level generator (35 levels, easy -> expert) ----------
+function makeLevel(n){
+  const rows = Math.min(3 + Math.floor(n / 4), 9);
+  const hpMax = Math.min(4, 1 + Math.floor(n / 8));
+  let seed = n * 9301 + 49297;
+  const rnd = () => { seed = (seed * 9301 + 49297) % 233280; return seed / 233280; };
+  const pat = n % 6, out = [];
+  for (let r = 0; r < rows; r++) for (let c = 0; c < 10; c++){
+    let on;
+    switch (pat){
+      case 0: on = true; break;                                   // full wall
+      case 1: on = (r + c) % 2 === 0; break;                      // checker
+      case 2: on = c >= r * 0.5 && c < 10 - r * 0.5; break;       // pyramid
+      case 3: on = Math.abs(c - 4.5) + Math.abs(r - (rows - 1) / 2) <= rows / 2 + 0.5; break; // diamond
+      case 4: on = !(c % 3 === 1 && r % 2 === 1); break;          // gaps
+      default: on = rnd() < 0.75;                                 // random
+    }
+    if (!on) continue;
+    const hp = 1 + Math.floor(rnd() * hpMax);
+    const steel = n >= 8 && rnd() < Math.min(0.3, (n - 7) * 0.012);
+    out.push({x: 2 + c * 40, y: 70 + r * 22, w: 36, h: 18, hp: Math.min(hp, 4), steel, alive: true});
+  }
+  return out;
+}
+
+function tierName(n){
+  if (n <= 8) return 'Easy';
+  if (n <= 17) return 'Medium';
+  if (n <= 26) return 'Hard';
+  return 'Expert';
+}
+
+// ---------- Game helpers ----------
+function curW(){ let w = G.baseW; if (G.fx.pUp) w *= 1.45; if (G.fx.pDown) w *= 0.6; return w; }
+function ballR(){ return G.fx.bBig ? 9 : G.fx.bSmall ? 3.5 : 5.5; }
+function ballMul(){ return G.fx.slow ? 0.7 : G.fx.fast ? 1.35 : 1; }
+function mkBall(){ return {x:0, y:0, dx:0, dy:0, stuck:true, ox:curW()/2, dead:false}; }
+
+function newGame(n){
+  G = {level:n, score:0, lives:3, fx:{}, bricks:[], balls:[], powers:[], bullets:[], lastLaser:0};
+  loadLevel();
+  state = 'play';
+  hideAll();
+}
+
+function loadLevel(){
+  const n = G.level;
+  G.bricks = makeLevel(n);
+  G.spd = 4 + Math.min(n, MAX_LEVEL) * 0.14;
+  G.baseW = Math.max(54, 84 - Math.floor(n / 5) * 4);
+  G.px = (W - G.baseW) / 2;
+  G.powers = []; G.bullets = []; G.fx = {};
+  G.balls = [mkBall()];
+}
+
+function applyPow(t){
+  const fx = G.fx;
+  switch (t){
+    case 'BIG':    fx.bBig = 10000; delete fx.bSmall; break;
+    case 'SMALL':  fx.bSmall = 10000; delete fx.bBig; break;
+    case 'PUP':    fx.pUp = 10000; delete fx.pDown; break;
+    case 'PDOWN':  fx.pDown = 10000; delete fx.pUp; break;
+    case 'MULTI':
+      for (const b of G.balls.slice()){
+        if (G.balls.length >= 6) break;
+        const c = Math.cos(0.3), s = Math.sin(0.3);
+        G.balls.push({...b, dx: b.dx*c - b.dy*s, dy: b.dx*s + b.dy*c});
+      }
+      break;
+    case 'LASER':  fx.laser = 12000; break;
+    case 'FIRE':   fx.fire = 8000; break;
+    case 'STICKY': fx.sticky = 15000; break;
+    case 'HEART':  G.lives = Math.min(5, G.lives + 1); break;
+    case 'SLOW':   fx.slow = 8000; delete fx.fast; break;
+    case 'FAST':   fx.fast = 8000; delete fx.slow; break;
+    case 'COIN':   fx.coin = 15000; break;
+    case 'SHIELD': fx.shield = 10000; break;
+  }
+}
+
+function damage(br){
+  if (br.steel) return;
+  br.hp--;
+  if (br.hp <= 0){
+    br.alive = false;
+    G.score += (10 + G.level * 2) * (G.fx.coin ? 2 : 1);
+    if (Math.random() < 0.22) G.powers.push({x: br.x + br.w/2, y: br.y + br.h/2, t: pickPow()});
+  }
+}
+
+function bounce(b, br, r){
+  const ox = Math.min(b.x + r - br.x, br.x + br.w - (b.x - r));
+  const oy = Math.min(b.y + r - br.y, br.y + br.h - (b.y - r));
+  if (ox < oy){
+    const left = b.x < br.x + br.w/2;
+    if ((left && b.dx > 0) || (!left && b.dx < 0)) b.dx = -b.dx;
+  } else {
+    const up = b.y < br.y + br.h/2;
+    if ((up && b.dy > 0) || (!up && b.dy < 0)) b.dy = -b.dy;
+  }
+}
+
+// ---------- Update ----------
+function update(f){
+  const fx = G.fx;
+  for (const k in fx){ fx[k] -= 16.67 * f; if (fx[k] <= 0) delete fx[k]; }
+  if (keys.l) G.px -= 7 * f;
+  if (keys.r) G.px += 7 * f;
+  const w = curW();
+  G.px = clamp(G.px, 0, W - w);
+
+  const R = ballR(), speed = G.spd * ballMul();
+
+  for (const b of G.balls){
+    if (b.stuck){ b.x = G.px + b.ox; b.y = PY - R - 1; continue; }
+    const len = Math.hypot(b.dx, b.dy) || 1;
+    b.dx = b.dx / len * speed; b.dy = b.dy / len * speed;
+    const steps = Math.max(1, Math.ceil(speed * f / 3));
+    for (let s = 0; s < steps && !b.dead; s++){
+      b.x += b.dx * f / steps; b.y += b.dy * f / steps;
+      const r = ballR();
+      // walls
+      if (b.x - r < 0){ b.x = r; b.dx = Math.abs(b.dx); }
+      if (b.x + r > W){ b.x = W - r; b.dx = -Math.abs(b.dx); }
+      if (b.y - r < 0){ b.y = r; b.dy = Math.abs(b.dy); }
+      // paddle
+      if (b.dy > 0 && b.y + r >= PY && b.y - r <= PY + PH && b.x >= G.px - r && b.x <= G.px + w + r){
+        const hit = clamp((b.x - (G.px + w/2)) / (w/2), -1, 1), a = hit * 1.05;
+        b.dx = Math.sin(a) * speed; b.dy = -Math.cos(a) * speed; b.y = PY - r;
+        if (fx.sticky){ b.stuck = true; b.ox = b.x - G.px; b.dx = b.dy = 0; break; }
+        continue;
+      }
+      // bottom shield
+      if (b.dy > 0 && fx.shield && b.y + r >= H - 6){ b.y = H - 6 - r; b.dy = -Math.abs(b.dy); continue; }
+      // lost
+      if (b.y - r > H){ b.dead = true; break; }
+      // bricks
+      for (const br of G.bricks){
+        if (!br.alive) continue;
+        const cx = clamp(b.x, br.x, br.x + br.w), cy = clamp(b.y, br.y, br.y + br.h);
+        const ddx = b.x - cx, ddy = b.y - cy;
+        if (ddx*ddx + ddy*ddy >= r*r) continue;
+        if (br.steel){ bounce(b, br, r); break; }
+        damage(br);
+        if (fx.fire) continue;      // fireball pierces
+        bounce(b, br, r); break;
+      }
+    }
+  }
+
+  G.balls = G.balls.filter(b => !b.dead);
+  if (!G.balls.length){
+    G.lives--;
+    G.fx = {};
+    if (G.lives <= 0){ gameOver(); return; }
+    G.balls = [mkBall()];
+  }
+
+  // lasers
+  const now = performance.now();
+  if (fx.laser && now - G.lastLaser > 350){
+    G.lastLaser = now;
+    G.bullets.push({x: G.px + 6, y: PY}, {x: G.px + w - 6, y: PY});
+  }
+  for (const bu of G.bullets){
+    bu.y -= 9 * f;
+    for (const br of G.bricks){
+      if (br.alive && !br.steel && bu.x >= br.x && bu.x <= br.x + br.w && bu.y >= br.y && bu.y <= br.y + br.h){
+        damage(br); bu.dead = true; break;
+      }
+    }
+  }
+  G.bullets = G.bullets.filter(bu => !bu.dead && bu.y > -10);
+
+  // falling gifts
+  for (const p of G.powers){
+    p.y += 2.4 * f;
+    if (p.y + 8 >= PY && p.y - 8 <= PY + PH && p.x >= G.px - 6 && p.x <= G.px + w + 6){
+      applyPow(p.t); p.dead = true;
+    } else if (p.y > H) p.dead = true;
+  }
+  G.powers = G.powers.filter(p => !p.dead);
+
+  if (!G.bricks.some(br => br.alive && !br.steel)) levelWin();
+}
+
+// ---------- Drawing ----------
+function rr(x, y, w, h, r){
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function brickColor(h, hp){
+  const s = [[0,85,62],[20,85,52],[40,90,42],[60,95,34]][Math.min(hp,4) - 1];
+  return `hsl(${(h + s[0]) % 360},${s[1]}%,${s[2]}%)`;
+}
+
+function draw(){
+  const n = G ? G.level : 1, h = (n * 40) % 360;
+  const g = ctx.createLinearGradient(0, 0, 0, H);
+  g.addColorStop(0, `hsl(${h},55%,14%)`);
+  g.addColorStop(1, `hsl(${(h + 50) % 360},60%,5%)`);
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  if (!G) return;
+
+  // bricks
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  for (const br of G.bricks){
+    if (!br.alive) continue;
+    if (br.steel){
+      ctx.fillStyle = '#7d8597';
+    } else ctx.fillStyle = brickColor(h, br.hp);
+    rr(br.x, br.y, br.w, br.h, 4); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,.25)';
+    ctx.fillRect(br.x + 3, br.y + 2, br.w - 6, 3);
+    if (br.steel){
+      ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(br.x + 6, br.y + br.h - 3); ctx.lineTo(br.x + br.w - 6, br.y + 3); ctx.stroke();
+    } else if (br.hp > 1){
+      ctx.fillStyle = 'rgba(0,0,0,.55)';
+      ctx.font = 'bold 11px Arial';
+      ctx.fillText(br.hp, br.x + br.w/2, br.y + br.h/2 + 1);
+    }
+  }
+
+  // falling gifts
+  ctx.font = 'bold 9px Arial';
+  for (const p of G.powers){
+    ctx.beginPath(); ctx.arc(p.x, p.y, 9, 0, Math.PI*2);
+    ctx.fillStyle = POW[p.t].c; ctx.fill();
+    ctx.fillStyle = '#000'; ctx.fillText(POW[p.t].l, p.x, p.y + 0.5);
+  }
+
+  // paddle
+  const fx = G.fx, w = curW();
+  ctx.shadowColor = fx.laser ? '#f72585' : '#4cc9f0'; ctx.shadowBlur = 12;
+  ctx.fillStyle = fx.sticky ? '#b5179e' : fx.pUp ? '#06d6a0' : fx.pDown ? '#ef476f' : '#e0e6ff';
+  rr(G.px, PY, w, PH, 6); ctx.fill();
+  ctx.shadowBlur = 0;
+
+  // shield
+  if (fx.shield){ ctx.fillStyle = '#80ffdb'; ctx.fillRect(0, H - 6, W, 3); }
+
+  // lasers
+  ctx.fillStyle = '#ff4d8d';
+  for (const bu of G.bullets) ctx.fillRect(bu.x - 1.5, bu.y, 3, 10);
+
+  // balls
+  const R = ballR();
+  for (const b of G.balls){
+    ctx.beginPath(); ctx.arc(b.x, b.y, R, 0, Math.PI*2);
+    const col = fx.fire ? '#ff7b00' : '#ffffff';
+    ctx.fillStyle = col; ctx.shadowColor = col; ctx.shadowBlur = 10;
+    ctx.fill(); ctx.shadowBlur = 0;
+  }
+
+  // HUD
+  ctx.textAlign = 'left'; ctx.textBaseline = 'alphabetic';
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 14px Arial';
+  ctx.fillText(`Level ${n}  Score ${G.score}`, 10, 22);
+  ctx.fillText(`Lives ${G.lives}`, 10, 42);
+  ctx.fillStyle = 'rgba(255,255,255,.15)'; rr(W - 40, 6, 30, 26, 6); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.fillText('II', W - 25, 24);
+
+  // active effects
+  ctx.textAlign = 'left'; ctx.font = 'bold 11px Arial';
+  let i = 0;
+  for (const k in fx){
+    ctx.fillStyle = '#ffd166';
+    ctx.fillText(`${FX_NAMES[k]} ${Math.ceil(fx[k]/1000)}s`, 10, PY - 14 - i * 14);
+    i++;
+  }
+  if (G.balls.some(b => b.stuck)){
+    ctx.textAlign = 'center'; ctx.fillStyle = 'rgba(255,255,255,.7)'; ctx.font = '13px Arial';
+    ctx.fillText('Tap to launch', W/2, PY - 60);
+  }
+}
+
+// ---------- Flow / screens ----------
+function hideAll(){
+  for (const id of ['menu','pause','end']) document.getElementById(id).classList.add('hide');
+}
+function showMenu(){
+  state = 'menu';
+  hideAll();
+  document.getElementById('menu').classList.remove('hide');
+  buildMenu();
+}
+function pause(){
+  if (state !== 'play') return;
+  state = 'pause';
+  document.getElementById('pause').classList.remove('hide');
+}
+function resume(){
+  state = 'play';
+  document.getElementById('pause').classList.add('hide');
+}
+function levelWin(){
+  state = 'end';
+  maxUnlocked = Math.min(MAX_LEVEL, Math.max(maxUnlocked, G.level + 1));
+  localStorage.setItem('bb_max', maxUnlocked);
+  document.getElementById('endT').textContent = G.level === MAX_LEVEL ? 'ALL LEVELS CLEARED!' : 'Level Cleared!';
+  document.getElementById('endP').textContent = `Score: ${G.score}`;
+  const b = document.getElementById('endB');
+  if (G.level === MAX_LEVEL){ b.textContent = 'Menu'; b.onclick = showMenu; }
+  else { b.textContent = 'Next Level'; b.onclick = () => { G.level++; loadLevel(); state = 'play'; hideAll(); }; }
+  document.getElementById('end').classList.remove('hide');
+}
+function gameOver(){
+  state = 'end';
+  document.getElementById('endT').textContent = 'Game Over';
+  document.getElementById('endP').textContent = `Level ${G.level} · Score: ${G.score}`;
+  const b = document.getElementById('endB');
+  b.textContent = 'Retry'; b.onclick = () => newGame(G.level);
+  document.getElementById('end').classList.remove('hide');
+}
+
+function buildMenu(){
+  const grid = document.getElementById('grid');
+  grid.innerHTML = '';
+  for (let n = 1; n <= MAX_LEVEL; n++){
+    const b = document.createElement('button');
+    b.className = 'lv';
+    b.textContent = n;
+    b.style.background = `hsl(${(n*40)%360},70%,42%)`;
+    b.disabled = n > maxUnlocked;
+    b.onclick = () => newGame(n);
+    grid.appendChild(b);
+  }
+  const lg = document.getElementById('legend');
+  lg.innerHTML = Object.keys(POW).map(k =>
+    `<div><span class="d" style="background:${POW[k].c}"></span>${POW[k].n}</div>`).join('');
+}
+
+document.getElementById('resume').onclick = resume;
+document.getElementById('quit').onclick = showMenu;
+document.getElementById('endM').onclick = showMenu;
+document.getElementById('pause').addEventListener('click', e => e.stopPropagation());
+
+// ---------- Input (touch, mouse, keyboard) ----------
+function pos(e){
+  const r = cv.getBoundingClientRect();
+  return {x: (e.clientX - r.left) / r.width * W, y: (e.clientY - r.top) / r.height * H};
+}
+function movePaddle(x){ G.px = clamp(x - curW()/2, 0, W - curW()); }
+function launch(){
+  for (const b of G.balls){
+    if (b.stuck){
+      b.stuck = false;
+      const a = (Math.random() - 0.5) * 0.8;
+      b.dx = Math.sin(a); b.dy = -Math.cos(a);
+    }
+  }
+}
+let dragging = false;
+cv.addEventListener('pointerdown', e => {
+  if (state !== 'play') return;
+  const p = pos(e);
+  if (p.x > W - 42 && p.y < 36){ pause(); return; }
+  dragging = true;
+  movePaddle(p.x);
+  launch();
+});
+cv.addEventListener('pointermove', e => {
+  if (dragging && state === 'play') movePaddle(pos(e).x);
+});
+const endDrag = () => dragging = false;
+cv.addEventListener('pointerup', endDrag);
+cv.addEventListener('pointercancel', endDrag);
+
+addEventListener('keydown', e => {
+  if (e.key === 'ArrowLeft' || e.key === 'a') keys.l = true;
+  if (e.key === 'ArrowRight' || e.key === 'd') keys.r = true;
+  if (e.key === ' ' && state === 'play'){ e.preventDefault(); launch(); }
+  if (e.key === 'p' || e.key === 'Escape'){ if (state === 'play') pause(); else if (state === 'pause') resume(); }
+});
+addEventListener('keyup', e => {
+  if (e.key === 'ArrowLeft' || e.key === 'a') keys.l = false;
+  if (e.key === 'ArrowRight' || e.key === 'd') keys.r = false;
+});
+document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
+
+// ---------- Main loop ----------
+function frame(t){
+  const dt = Math.min(50, t - last); last = t;
+  const f = dt / 16.67;
+  if (state === 'play') update(f);
+  draw();
+  requestAnimationFrame(frame);
+}
+
+showMenu();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
